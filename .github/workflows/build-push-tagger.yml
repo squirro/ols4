@@ -1,0 +1,121 @@
+# Build and Push the srkg-tagger Docker image (OLS4 text_tagger as a service).
+#
+# Modeled on Michal Skroban's house example via the squirro/ToolUniverse
+# `build-push-smcp.yml` mirror, kept as close as possible. Deltas from his
+# template match ADR-0010's reasoning ("build from `swiss-rockets`, never from
+# the upstream-mirror branch"), each marked `DELTA n` below:
+#   1. trigger branch is `swiss-rockets`, not `dev`/`main`
+#   2. IMAGE_NAME is pinned to `srkg/tagger`, not `${{ github.repository }}`
+#      (NOT under `mcp/` — that Harbor project is for Model Context Protocol
+#      images; the `srkg` project must exist in Harbor before first push)
+#   3. build `srkg-tagger/Dockerfile` from the repo-root context, not a root
+#      Dockerfile (the builder stage COPYs ../text_tagger)
+# Everything else (SHA pins, secret names, tag strategy, step order) matches.
+#
+# The image is vocabulary-agnostic: the dictionary is fetched at container
+# boot from DICTIONARY_URL (see srkg-tagger/README.md), so this build needs no
+# Swiss Rockets data and runs from the repo checkout alone.
+
+name: Build and Push srkg-tagger Image
+
+on:
+  push:
+    branches:
+      - swiss-rockets        # DELTA 1: NOT dev. `dev` mirrors upstream EBISPOT/ols4
+                             # (manual != reviewed); it must never produce a deployable
+                             # image. Upstream reaches swiss-rockets only via a reviewed
+                             # PR `dev -> swiss-rockets`.
+    tags:
+      - "v*.*.*"
+  pull_request:
+    branches:
+      - swiss-rockets        # DELTA 1 (cont.): PR target is swiss-rockets; build-only, no push.
+
+env:
+  REGISTRY: registry.squirro.com
+  # DELTA 2: `${{ github.repository }}` would be `squirro/ols4` — wrong Harbor
+  # project. The Harbor project is `srkg`; the image is `srkg/tagger`.
+  IMAGE_NAME: srkg/tagger
+
+# Minimal token permissions — principle of least privilege
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build & Push
+    runs-on: ubuntu-latest
+
+    steps:
+      # ---------------------------------------------------------------
+      # 1. Checkout — pin to commit SHA, not a floating tag
+      #    actions/checkout v4.2.2
+      # ---------------------------------------------------------------
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      # ---------------------------------------------------------------
+      # 2. Set up Docker Buildx (required for cache + multi-platform)
+      #    docker/setup-buildx-action v3.10.0
+      # ---------------------------------------------------------------
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@b5ca514318bd6ebac0fb2aedd5d36ec1b5c232a2 # v3.10.0
+
+      # ---------------------------------------------------------------
+      # 3. Log in to Harbor — only on pushes (not PRs from forks)
+      #    docker/login-action v3.4.0
+      #
+      #    Required (repo/org Settings, same names as the ToolUniverse fork):
+      #      vars.HARBOR_USERNAME     — Harbor robot account name
+      #      secrets.HARBOR_PASSWORD  — Harbor robot account secret
+      # ---------------------------------------------------------------
+      - name: Log in to Harbor registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ vars.HARBOR_USERNAME }}
+          password: ${{ secrets.HARBOR_PASSWORD }}
+
+      # ---------------------------------------------------------------
+      # 4. Extract metadata — generates tags and OCI labels automatically
+      #    docker/metadata-action v5.7.0
+      #
+      #    Tag strategy (unchanged from the template):
+      #      - branch name         (e.g. swiss-rockets)
+      #      - PR number           (e.g. pr-42)  — image is built but NOT pushed
+      #      - semver from git tag (e.g. 1.2.3, 1.2)
+      #      - short git SHA       (e.g. sha-a1b2c3d)
+      #    Deploys pin the IMMUTABLE tags (sha-<short> / 1.2.3), never the rolling branch tag.
+      # ---------------------------------------------------------------
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@902fa8ec7d6ecbf8d84d538b9b233a880e428804 # v5.7.0
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha
+
+      # ---------------------------------------------------------------
+      # 5. Build and (conditionally) push
+      #    docker/build-push-action v6.15.0
+      #
+      #    push: false on PRs — builds and validates the image without pushing,
+      #    so fork contributors can't trigger a registry push. GHA cache keeps
+      #    subsequent builds fast.
+      # ---------------------------------------------------------------
+      - name: Build and push Docker image
+        uses: docker/build-push-action@471d1dc4e07e5cdedd4c2171150001c434f0b7a4 # v6.15.0
+        with:
+          context: .                        # repo root: the builder stage COPYs text_tagger/
+          file: srkg-tagger/Dockerfile      # DELTA 3: our service image, no root Dockerfile exists
+          push: ${{ github.event_name != 'pull_request' }}
+          platforms: linux/amd64            # x86 cluster; no arm64 (template default)
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

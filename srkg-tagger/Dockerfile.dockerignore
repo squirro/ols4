@@ -1,0 +1,8 @@
+# BuildKit per-Dockerfile ignore (sits beside srkg-tagger/Dockerfile).
+# The build context is the ols4 repo root, but the image needs only the
+# text_tagger crate and srkg-tagger/ — keep the multi-GB OLS4 tree (Java
+# backend, frontend, dataload, testcases) out of the context upload.
+*
+!text_tagger/
+text_tagger/target/
+!srkg-tagger/
