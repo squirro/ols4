@@ -69,8 +69,12 @@ jobs:
       #      vars.HARBOR_USERNAME     — Harbor robot account name
       #      secrets.HARBOR_PASSWORD  — Harbor robot account secret
       # ---------------------------------------------------------------
+      # Skipped while the repo has no Harbor credentials: the run then builds
+      # the image for validation and pushes nothing. The moment
+      # vars.HARBOR_USERNAME + secrets.HARBOR_PASSWORD exist, the same
+      # workflow logs in and pushes — no edit needed.
       - name: Log in to Harbor registry
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && vars.HARBOR_USERNAME != ''
         uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3.4.0
         with:
           registry: ${{ env.REGISTRY }}
@@ -113,7 +117,7 @@ jobs:
         with:
           context: .                        # repo root: the builder stage COPYs text_tagger/
           file: srkg-tagger/Dockerfile      # DELTA 3: our service image, no root Dockerfile exists
-          push: ${{ github.event_name != 'pull_request' }}
+          push: ${{ github.event_name != 'pull_request' && vars.HARBOR_USERNAME != '' }}
           platforms: linux/amd64            # x86 cluster; no arm64 (template default)
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
