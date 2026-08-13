@@ -121,5 +121,31 @@ jobs:
           platforms: linux/amd64            # x86 cluster; no arm64 (template default)
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          load: true                        # keep the image on the runner for the check below
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # ---------------------------------------------------------------
+      # 6. The image must carry no HTTP client
+      #
+      #    Entity recognition is local: the Rust matcher over a fetched
+      #    dictionary, driven as a subprocess. Nothing in the serving path
+      #    should reach the network, and `fetch_dictionary` deliberately uses
+      #    urllib (stdlib) plus boto3 for s3:// rather than pulling `requests`
+      #    in. This asserts against the built image, which is the only place
+      #    the property is real — the delivery repo used to assert it about an
+      #    import path that no longer reaches this container.
+      # ---------------------------------------------------------------
+      - name: Verify the shim imports and no HTTP client reached the image
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          IMAGE=$(printf '%s\n' "$TAGS" | head -n1)
+          docker run --rm --entrypoint python3.11 -w /app "$IMAGE" -c '
+          import importlib.util
+          import app, fetch_dictionary            # the serving import path
+          assert importlib.util.find_spec("requests") is None, \
+              "requests reached the image; the tagger must stay network-free"
+          print("ok: shim imports, no requests in the image")
+          '
