@@ -13,7 +13,7 @@
 # s3://), verifies the manifest's sha256, and caches the pair on /data — mount
 # a volume there to survive restarts without re-downloading.
 
-FROM amazonlinux:2023 AS tagger-build
+FROM public.ecr.aws/amazonlinux/amazonlinux:2023 AS tagger-build
 RUN dnf install -y gcc tar gzip && dnf clean all
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 ENV PATH="/root/.cargo/bin:${PATH}"
@@ -22,7 +22,7 @@ COPY text_tagger/ /src/text_tagger/
 WORKDIR /src/text_tagger
 RUN cargo build --release
 
-FROM amazonlinux:2023 AS runtime
+FROM public.ecr.aws/amazonlinux/amazonlinux:2023 AS runtime
 RUN dnf install -y python3.11 python3.11-pip && dnf clean all
 COPY --from=tagger-build /src/text_tagger/target/release/ols_text_tagger /usr/local/bin/ols_text_tagger
 COPY srkg-tagger/app.py srkg-tagger/fetch_dictionary.py /app/
