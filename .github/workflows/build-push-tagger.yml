@@ -5,9 +5,9 @@
 # template match ADR-0010's reasoning ("build from `swiss-rockets`, never from
 # the upstream-mirror branch"), each marked `DELTA n` below:
 #   1. trigger branch is `swiss-rockets`, not `dev`/`main`
-#   2. IMAGE_NAME is pinned to `srkg/tagger`, not `${{ github.repository }}`
-#      (NOT under `mcp/` — that Harbor project is for Model Context Protocol
-#      images; the `srkg` project must exist in Harbor before first push)
+#   2. IMAGE_NAME is pinned to `customer-swiss-rockets/tagger`, not
+#      `${{ github.repository }}` (NOT under `mcp/` — that Harbor project is
+#      for Model Context Protocol images)
 #   3. build `srkg-tagger/Dockerfile` from the repo-root context, not a root
 #      Dockerfile (the builder stage COPYs ../text_tagger)
 # Everything else (SHA pins, secret names, tag strategy, step order) matches.
@@ -34,8 +34,10 @@ on:
 env:
   REGISTRY: registry.squirro.com
   # DELTA 2: `${{ github.repository }}` would be `squirro/ols4` — wrong Harbor
-  # project. The Harbor project is `srkg`; the image is `srkg/tagger`.
-  IMAGE_NAME: srkg/tagger
+  # project. The Harbor project is `customer-swiss-rockets` (Michal, 2026-08-28);
+  # the image is `customer-swiss-rockets/tagger`. REGISTRY is the Harbor HOST and
+  # never carries the project — the project is the first path segment here.
+  IMAGE_NAME: customer-swiss-rockets/tagger
 
 # Minimal token permissions — principle of least privilege
 permissions:
