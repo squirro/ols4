@@ -46,7 +46,7 @@ permissions:
 jobs:
   build:
     name: Build & Push
-    runs-on: [x64]
+    runs-on: x64
 
     steps:
       # ---------------------------------------------------------------
