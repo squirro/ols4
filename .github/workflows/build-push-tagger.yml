@@ -46,7 +46,7 @@ permissions:
 jobs:
   build:
     name: Build & Push
-    runs-on: [self-hosted, linux, X64]
+    runs-on: ubuntu-latest
 
     steps:
       # ---------------------------------------------------------------
