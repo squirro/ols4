@@ -117,6 +117,29 @@ def test_a_rejection_names_the_caller_but_never_the_offered_token(client, caplog
     assert "127.0.0.1" in message
 
 
+def test_surrounding_whitespace_in_the_environment_is_ignored(monkeypatch):
+    """A Secret mounted from a file carries a trailing newline.
+
+    Without this, the two sides hold values that look identical and never match,
+    and the only symptom is a 401. The client strips its copy for the same
+    reason: urllib3 refuses to send a header value with a control character in
+    it, so an unstripped token never leaves the pipelet at all.
+    """
+    module = _fresh_app(monkeypatch, token=f"  {TOKEN}\n")
+    monkeypatch.setattr(module, "_tagger", lambda text: [])
+    response = module.app.test_client().post(
+        "/tag_text",
+        json={"text": "imatinib"},
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )
+    assert response.status_code == 200
+
+
+def test_a_whitespace_only_token_is_refused(monkeypatch):
+    with pytest.raises(SystemExit):
+        _fresh_app(monkeypatch, token="   \n")
+
+
 def test_the_bearer_scheme_is_matched_case_insensitively(client):
     """RFC 7235 makes the scheme case-insensitive, and `curl -H 'authorization:
     bearer ...'` is how a human debugs this. Rejecting that spelling sends them

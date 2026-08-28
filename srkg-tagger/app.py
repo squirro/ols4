@@ -188,11 +188,13 @@ def _load_manifest(dictionary_path: str) -> dict:
         return {"status": "unreadable", "expected_at": path, "error": str(exc)}
 
 
-_TOKEN = os.environ.get("TAGGER_TOKEN", "")
+# Stripped: a Secret mounted from a file carries a trailing newline, and the
+# client strips its copy too — urllib3 will not send a header value holding a
+# control character. Unstripped, the two sides look identical and never match.
+_TOKEN = os.environ.get("TAGGER_TOKEN", "").strip()
 if not _TOKEN:
-    # Fail closed, at import, before anything binds a port. The alternative —
-    # serving openly and warning — puts the one variable everybody forgets in
-    # charge of whether the service has a door.
+    # At import, before the port binds. The entrypoint's --preload makes this
+    # exit the container; see entrypoint.sh.
     raise SystemExit("TAGGER_TOKEN is not set; refusing to serve")
 
 app = Flask(__name__)
@@ -201,10 +203,8 @@ _tagger = OlsCliTagger(os.environ["TAGGER_BIN"], os.environ["TAGGER_DB"])
 # both are immutable for the life of the process.
 _manifest = _load_manifest(os.environ["TAGGER_DB"])
 
-# Probes carry no headers. Gate /health and every readiness check gets 401, so
-# the pod never goes ready and the rollout stalls on a service that is in fact
-# serving perfectly — a failure with nothing failing in it. Left open, /health
-# discloses only the dictionary's provenance, which is the point of serving it.
+# Probes send no headers. A gated /health answers 401, so the pod never becomes
+# ready. Open, it discloses the dictionary manifest and nothing else.
 _OPEN_PATHS = frozenset({"/health"})
 
 
@@ -212,21 +212,19 @@ _OPEN_PATHS = frozenset({"/health"})
 def _require_token():
     """Reject any caller that cannot present the shared token.
 
-    Gating here rather than per route means a route added later is protected by
-    default rather than by memory — the failure mode of decorating handlers is
-    the one handler nobody decorated.
+    Gates every route, including routes added later; a per-handler decorator
+    covers only the handlers it is put on.
 
-    `hmac.compare_digest` rather than `==` because the reject path returns
-    immediately, so its timing is not buried under the matcher's work; `==`
-    stops at the first differing byte and leaks how much of the token is right.
+    `hmac.compare_digest` because the reject path returns before the matcher
+    runs, so its timing is not masked by real work. `==` stops at the first
+    differing byte.
     """
     if request.path in _OPEN_PATHS:
         return None
     scheme, _, offered = request.headers.get("Authorization", "").partition(" ")
     if scheme.lower() == "bearer" and hmac.compare_digest(offered.encode(), _TOKEN.encode()):
         return None
-    # The address and the route, never the token that was offered: a log that
-    # records rejected secrets is a log that collects them.
+    # The address and the route, never the offered token.
     app.logger.warning(
         "rejected %s %s from %s: no valid bearer token",
         request.method,
