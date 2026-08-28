@@ -144,10 +144,73 @@ jobs:
         run: |
           set -euo pipefail
           IMAGE=$(printf '%s\n' "$TAGS" | head -n1)
-          docker run --rm --entrypoint python3.11 -w /app "$IMAGE" -c '
+          # TAGGER_TOKEN is required for `import app` to succeed at all — the
+          # module refuses to load without one. That refusal is the feature.
+          docker run --rm --entrypoint python3.11 -w /app \
+            -e TAGGER_TOKEN=ci-import-check "$IMAGE" -c '
           import importlib.util
           import app, fetch_dictionary            # the serving import path
           assert importlib.util.find_spec("requests") is None, \
               "requests reached the image; the tagger must stay network-free"
           print("ok: shim imports, no requests in the image")
           '
+
+      # ---------------------------------------------------------------
+      # 7. The service unit tests, run inside the image
+      #
+      #    Mounted rather than baked: the tests are not part of what ships,
+      #    but they must run against the Flask the service actually carries,
+      #    not against whatever the runner happens to have. /app/tests is the
+      #    mount point because conftest.py puts its parent on sys.path, and
+      #    /app is where the Dockerfile puts app.py.
+      #
+      #    This runs AFTER the check above, on purpose: that one asserts the
+      #    pristine image, and `pip install pytest` would no longer be it.
+      # ---------------------------------------------------------------
+      - name: Run the service unit tests inside the image
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          IMAGE=$(printf '%s\n' "$TAGS" | head -n1)
+          docker run --rm --entrypoint sh \
+            -v "$PWD/srkg-tagger/tests:/app/tests:ro" -w /app "$IMAGE" -c '
+            python3.11 -m pip install --quiet --no-cache-dir pytest
+            python3.11 -m pytest /app/tests -q
+          '
+
+      # ---------------------------------------------------------------
+      # 8. The server must refuse to serve with no token
+      #
+      #    "Fails closed" is a property of the running artifact, not of an
+      #    import, and it is not free: without gunicorn's --preload the app is
+      #    imported inside each worker, after the master has bound the port, so
+      #    the refusal becomes an endless worker respawn on an open port
+      #    (measured ~100/second) instead of an exit. This step is what keeps
+      #    that regression out.
+      #
+      #    gunicorn is invoked directly rather than through entrypoint.sh
+      #    because the entrypoint fetches the dictionary first and would fail
+      #    for that reason instead, proving nothing about the token. The flags
+      #    below mirror the entrypoint's.
+      # ---------------------------------------------------------------
+      - name: Verify the server refuses to serve without a token
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          IMAGE=$(printf '%s\n' "$TAGS" | head -n1)
+          status=0
+          docker run --rm --entrypoint gunicorn "$IMAGE" \
+            --preload --bind 0.0.0.0:8080 --workers 1 app:app \
+            > /tmp/no-token.log 2>&1 || status=$?
+          if [ "$status" -eq 0 ]; then
+            echo "the server started with no TAGGER_TOKEN; it must not" >&2
+            exit 1
+          fi
+          grep -q "TAGGER_TOKEN is not set" /tmp/no-token.log || {
+            echo "it failed, but not for the missing token:" >&2
+            cat /tmp/no-token.log >&2
+            exit 1
+          }
+          echo "ok: no token, no service"

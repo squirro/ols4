@@ -12,6 +12,9 @@ fetched at boot (see `fetch_dictionary.py`). Vocabulary-specific behaviour is
 injected through environment variables only.
 
 Env:
+  TAGGER_TOKEN      shared bearer token every caller must present. Unset or
+                    empty refuses to serve — an unauthenticated tagger must not
+                    be reachable by forgetting a variable.
   TAGGER_BIN        path to the ols_text_tagger binary
   TAGGER_DB         path to the .bin dictionary
   STRIP_IRI_PREFIX  optional. When set, entities whose term_iri starts with the
@@ -24,10 +27,19 @@ the ~200 MB matcher is read once at process start rather than once per request
 (measured: keeping the process alive made a request 1,073x cheaper for
 identical output). The adapter serialises exchanges internally, so a threaded
 WSGI server is safe.
+
+The entrypoint runs gunicorn with `--preload`, so this module is imported in the
+master, once, before the workers fork. Nothing here may spawn the tagger at
+import time. `OlsCliTagger` only stores its arguments and spawns on first use,
+so each worker still gets its own REPL after the fork. Warming the dictionary at
+import — a tempting way to make the first request fast — would hand every worker
+the SAME pipe, and their replies would interleave: `_lock` is a thread lock and
+does not survive a fork as anything shared.
 """
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import subprocess
@@ -176,11 +188,52 @@ def _load_manifest(dictionary_path: str) -> dict:
         return {"status": "unreadable", "expected_at": path, "error": str(exc)}
 
 
+_TOKEN = os.environ.get("TAGGER_TOKEN", "")
+if not _TOKEN:
+    # Fail closed, at import, before anything binds a port. The alternative —
+    # serving openly and warning — puts the one variable everybody forgets in
+    # charge of whether the service has a door.
+    raise SystemExit("TAGGER_TOKEN is not set; refusing to serve")
+
 app = Flask(__name__)
 _tagger = OlsCliTagger(os.environ["TAGGER_BIN"], os.environ["TAGGER_DB"])
 # Read once at start: the manifest describes the dictionary loaded above, and
 # both are immutable for the life of the process.
 _manifest = _load_manifest(os.environ["TAGGER_DB"])
+
+# Probes carry no headers. Gate /health and every readiness check gets 401, so
+# the pod never goes ready and the rollout stalls on a service that is in fact
+# serving perfectly — a failure with nothing failing in it. Left open, /health
+# discloses only the dictionary's provenance, which is the point of serving it.
+_OPEN_PATHS = frozenset({"/health"})
+
+
+@app.before_request
+def _require_token():
+    """Reject any caller that cannot present the shared token.
+
+    Gating here rather than per route means a route added later is protected by
+    default rather than by memory — the failure mode of decorating handlers is
+    the one handler nobody decorated.
+
+    `hmac.compare_digest` rather than `==` because the reject path returns
+    immediately, so its timing is not buried under the matcher's work; `==`
+    stops at the first differing byte and leaks how much of the token is right.
+    """
+    if request.path in _OPEN_PATHS:
+        return None
+    scheme, _, offered = request.headers.get("Authorization", "").partition(" ")
+    if scheme.lower() == "bearer" and hmac.compare_digest(offered.encode(), _TOKEN.encode()):
+        return None
+    # The address and the route, never the token that was offered: a log that
+    # records rejected secrets is a log that collects them.
+    app.logger.warning(
+        "rejected %s %s from %s: no valid bearer token",
+        request.method,
+        request.path,
+        request.remote_addr,
+    )
+    return jsonify({"error": "unauthorized"}), 401
 
 
 @app.get("/health")

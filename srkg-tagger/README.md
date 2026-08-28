@@ -22,9 +22,30 @@ never edited, so pulling upstream improvements stays merge-clean.
   availability over freshness, with staleness observable via `built_at` in
   `/health`.
 
+## Authentication
+
+Every request carries a shared bearer token:
+
+    Authorization: Bearer $TAGGER_TOKEN
+
+`GET /health` is the one exception and needs no token — liveness and readiness
+probes send no headers, and a gated health check leaves the pod permanently not
+ready. It exposes only the dictionary's provenance, which is what it is for.
+
+The service **refuses to start** when `TAGGER_TOKEN` is unset or empty. It is
+not possible to deploy this unauthenticated by forgetting a variable.
+
+The token must reach the container as a Kubernetes **Secret**. It must not go
+through the delivery repo's ConfigMap path (`deploy-configmaps.yml` commits
+generated ConfigMaps into the infrastructure repository, so a token routed that
+way lands in git).
+
+Rejected requests are logged at warning level with the caller's address, never
+with the token that was offered.
+
 ## Endpoints
 
-- `POST /tag_text` — body `{"text": "..."}`. Returns `{"matches": [...]}`:
+- `POST /tag_text` — body `{"text": "..."}`. Requires the bearer token. Returns `{"matches": [...]}`:
   - with `STRIP_IRI_PREFIX` set: `{curie, start, end}` per match, prefix
     stripped, non-prefix entities dropped;
   - without: raw `{term_iri, start, end}` passthrough.
@@ -36,11 +57,12 @@ never edited, so pulling upstream improvements stays merge-clean.
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `TAGGER_TOKEN` | — | **Required.** Shared bearer token every caller must present. Unset or empty refuses to start. |
 | `DICTIONARY_URL` | — | `https://` or `s3://` URL of the `.bin`; the manifest is fetched from the sibling `*.manifest.json` URL. Optional if a valid pair is already mounted at `TAGGER_DB`. |
 | `TAGGER_DB` | `/data/dictionary.bin` | Where the `.bin` lands (volume-mount `/data` to cache across restarts). |
 | `TAGGER_BIN` | `/usr/local/bin/ols_text_tagger` | The compiled binary. |
 | `STRIP_IRI_PREFIX` | *(unset)* | e.g. `https://data.swissrockets.com/optimuskg/node/` — turns raw IRIs into CURIEs on the wire. |
-| `GUNICORN_WORKERS` | `2` | Each worker holds its own tagger REPL (dictionary-sized RSS each). |
+| `GUNICORN_WORKERS` | `2` | Each worker holds its own tagger REPL (dictionary-sized RSS each). Served under `--preload`, which is what makes a missing token fatal — see `entrypoint.sh`. |
 
 ## Build and run
 
@@ -49,14 +71,26 @@ never edited, so pulling upstream improvements stays merge-clean.
 docker build -f srkg-tagger/Dockerfile -t srkg-tagger .
 
 docker run -p 8899:8080 -v tagger-data:/data \
+  -e TAGGER_TOKEN=dev-token \
   -e DICTIONARY_URL=s3://<bucket>/<prefix>/optimuskg_tagger.bin \
   -e STRIP_IRI_PREFIX=https://data.swissrockets.com/optimuskg/node/ \
   srkg-tagger
 
-curl localhost:8899/health
-curl -s localhost:8899/tag_text -H 'Content-Type: application/json' \
+curl localhost:8899/health                       # no token needed
+curl -s localhost:8899/tag_text \
+  -H 'Authorization: Bearer dev-token' \
+  -H 'Content-Type: application/json' \
   -d '{"text":"imatinib inhibits BCR-ABL"}'
 ```
+
+## Tests
+
+```bash
+python3 -m pytest srkg-tagger/tests -q
+```
+
+CI runs them inside the built image, so they exercise the Flask the service
+actually ships.
 
 CI (`.github/workflows/build-push-tagger.yml`) builds and pushes the image from
 the `swiss-rockets` branch — see the workflow header for the tag strategy.
