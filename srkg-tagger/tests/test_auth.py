@@ -22,6 +22,21 @@ import pytest
 TOKEN = "s3cret-token"
 
 
+def _entrypoint_text():
+    """The text of entrypoint.sh, wherever these tests are running.
+
+    In the source tree it sits beside this package. In the image the Dockerfile
+    copies it to /entrypoint.sh while CI mounts the tests at /app/tests, so the
+    relative path does not reach it. Both are the same file and both must carry
+    the flag, so look in both rather than assert about a path.
+    """
+    beside = pathlib.Path(__file__).resolve().parent.parent / "entrypoint.sh"
+    for candidate in (beside, pathlib.Path("/entrypoint.sh")):
+        if candidate.exists():
+            return candidate.read_text()
+    raise AssertionError(f"entrypoint.sh found at neither {beside} nor /entrypoint.sh")
+
+
 @pytest.fixture(autouse=True)
 def forget_app_module():
     """Each case imports `app` fresh; leave no stale copy for the next one."""
@@ -166,5 +181,4 @@ def test_the_entrypoint_preloads_so_the_refusal_is_fatal():
     So the flag is not a tuning choice — it is what makes "refuse to serve"
     true. This test fails if anyone removes it.
     """
-    entrypoint = pathlib.Path(__file__).resolve().parent.parent / "entrypoint.sh"
-    assert "--preload" in entrypoint.read_text()
+    assert "--preload" in _entrypoint_text()
