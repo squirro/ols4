@@ -251,3 +251,19 @@ def tag_text():
     """Tag one text; return the matches under the configured wire shape."""
     text = (request.get_json(force=True) or {}).get("text", "")
     return jsonify({"matches": _tagger(text)})
+
+
+@app.post("/tag_texts")
+def tag_texts():
+    """Tag many texts in one exchange; matches come back in the same order.
+
+    A caller with a chunked document would otherwise pay an HTTP round trip per
+    chunk. The adapter already tags in batches, and takes its lock once for the
+    whole call rather than once per chunk.
+    """
+    texts = (request.get_json(force=True) or {}).get("texts", [])
+    if not isinstance(texts, list):
+        return jsonify({"error": "texts must be a list of strings"}), 400
+    if not texts:
+        return jsonify({"matches": []})
+    return jsonify({"matches": _tagger.tag_many(texts)})
