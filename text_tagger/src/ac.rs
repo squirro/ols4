@@ -9,6 +9,15 @@ pub const RECORD_SEP: char = '\x1E';
 /// an exact synonym in another).
 pub const UNIT_SEP: char = '\x1F';
 
+/// The one normalisation applied to dictionary keys and to searched text, so
+/// both sides agree by construction. Case carries no identity, and neither
+/// does hyphenation: "prostate-specific" and "prostate specific" name one
+/// thing. Both replacements keep the byte length, so offsets never move.
+#[inline]
+pub fn fold_byte(b: u8) -> u8 {
+    if b == b'-' { b' ' } else { b.to_ascii_lowercase() }
+}
+
 // ============================================================================
 // Builder
 // ============================================================================
@@ -46,7 +55,7 @@ impl NerAcBuilder {
         if key.is_empty() {
             return;
         }
-        let lower: Vec<u8> = key.bytes().map(|b| b.to_ascii_lowercase()).collect();
+        let lower: Vec<u8> = key.bytes().map(fold_byte).collect();
 
         if let Some(&idx) = self.key_set.get(&lower) {
             self.patterns[idx].1.push(UNIT_SEP);
@@ -398,7 +407,7 @@ impl NerAc {
     // -- public search --
 
     /// Scan `text` and return all (possibly overlapping) matches.
-    /// Matching is case-insensitive.
+    /// Matching is case-insensitive and hyphen-insensitive (see `fold_byte`).
     ///
     /// When `delimiters` is `Some`, only matches whose left and right
     /// boundaries fall on a delimiter character (or the start/end of
@@ -412,7 +421,7 @@ impl NerAc {
         let mut state: u32 = 0; // root
 
         for (i, raw_byte) in text.bytes().enumerate() {
-            let b = raw_byte.to_ascii_lowercase();
+            let b = fold_byte(raw_byte);
 
             loop {
                 if let Some(next) = self.goto(state, b) {
@@ -440,5 +449,49 @@ impl NerAc {
         }
 
         results
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn matcher(keys: &[&str]) -> NerAc {
+        let mut b = NerAcBuilder::new();
+        for key in keys {
+            b.add_entry(key, key);
+        }
+        b.build()
+    }
+
+    fn spans(ac: &NerAc, text: &str) -> Vec<(usize, usize, String)> {
+        ac.find_all_matches(text, Some(b" ,.()"))
+            .into_iter()
+            .map(|m| (m.start, m.end, m.value))
+            .collect()
+    }
+
+    #[test]
+    fn hyphenated_key_matches_text_written_with_spaces() {
+        let ac = matcher(&["Prostate-specific membrane antigen"]);
+        let text = "The prostate specific membrane antigen (PSMA) is a target.";
+        assert_eq!(
+            spans(&ac, text),
+            vec![(4, 38, "Prostate-specific membrane antigen".to_string())]
+        );
+    }
+
+    #[test]
+    fn spaced_key_matches_text_written_with_hyphens() {
+        let ac = matcher(&["anti PD 1"]);
+        assert_eq!(spans(&ac, "an anti-PD-1 antibody"), vec![(3, 12, "anti PD 1".to_string())]);
+    }
+
+    #[test]
+    fn hyphen_and_space_spellings_share_one_key() {
+        let mut b = NerAcBuilder::new();
+        b.add_entry("IL-6", "a");
+        b.add_entry("IL 6", "b");
+        assert_eq!(b.entry_count(), 1);
     }
 }
